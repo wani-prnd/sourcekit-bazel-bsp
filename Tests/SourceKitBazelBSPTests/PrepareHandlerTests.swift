@@ -68,11 +68,16 @@ struct PrepareHandlerTests {
         let (handler, commandRunner, _, rootUri) = Self.makeHandler()
 
         let expectedCommand =
-            "bazel --output_base=/tmp/output_base --preemptible build //HelloWorld:HelloWorld --foo --remote_download_regex=\'.*\\.indexstore/.*|.*\\.(a|cfg|c|C|cc|cl|cpp|cu|cxx|c++|def|h|H|hh|hpp|hxx|h++|hmap|ilc|inc|inl|ipp|tcc|tlh|tli|tpp|m|modulemap|mm|pch|swift|swiftdoc|swiftmodule|swiftsourceinfo|yaml)$\' --config=index"
+            "bazel --output_base=/tmp/output_base --preemptible build //HelloWorld:HelloWorld --foo --remote_download_regex=\'.*\\.indexstore/.*|.*\\.(a|cfg|c|C|cc|cl|cpp|cu|cxx|c++|def|h|H|hh|hpp|hxx|h++|hmap|ilc|inc|inl|ipp|tcc|tlh|tli|tpp|m|modulemap|mm|pch|swift|swiftdoc|swiftmodule|swiftsourceinfo|yaml)$\' --remote_download_regex='^bazel-out/plugin$' --config=index"
         commandRunner.setResponse(for: expectedCommand, cwd: rootUri, response: "")
 
         let semaphore = DispatchSemaphore(value: 0)
-        try handler.build(bazelLabels: [["//HelloWorld:HelloWorld"]], extraArgs: [["--foo"]], id: RequestID.number(1)) {
+        try handler.build(
+            bazelLabels: [["//HelloWorld:HelloWorld"]],
+            extraArgs: [["--foo"]],
+            pluginDownloadFlags: ["--remote_download_regex='^bazel-out/plugin$'"],
+            id: RequestID.number(1)
+        ) {
             error in
             #expect(error == nil)
             semaphore.signal()
@@ -147,5 +152,91 @@ struct PrepareHandlerTests {
             PrepareHandler.wrapperTargetName(forLabel: "//path-with-dashes:Target.Name")
                 == "wrapper_path_with_dashes_Target_Name"
         )
+    }
+
+    @Test
+    func pluginDownloadUsesOnlyRequestedTargetAndConfiguration() throws {
+        var target = Analysis_Target()
+        target.id = 1
+        target.label = "//Sample:Sample.library"
+        var otherTarget = Analysis_Target()
+        otherTarget.id = 2
+        otherTarget.label = "//Other:Other.library"
+        var config = Analysis_Configuration()
+        config.id = 10
+        config.mnemonic = "ios_sim_arm64-dbg"
+        var otherConfig = Analysis_Configuration()
+        otherConfig.id = 11
+        otherConfig.mnemonic = "ios_sim_arm64-opt"
+
+        let executable = "bazel-out/darwin_arm64-opt-exec-ST-abc/bin/lib/CoreMacro/CoreMacroImplementation"
+        var action = Analysis_Action()
+        action.targetID = 1
+        action.configurationID = 10
+        action.mnemonic = "SwiftCompile"
+        action.arguments = [
+            "swiftc", "-Xfrontend", "-load-plugin-executable", "-Xfrontend",
+            executable + "#CoreMacroImplementation",
+        ]
+        var wrongConfig = action
+        wrongConfig.configurationID = 11
+        wrongConfig.arguments = ["-load-plugin-executable", "-Xfrontend", "bazel-out/wrong-config#Plugin"]
+        var wrongTarget = action
+        wrongTarget.targetID = 2
+        wrongTarget.arguments = ["-load-plugin-executable", "-Xfrontend", "bazel-out/wrong-target#Plugin"]
+        let aquery = ProcessedAqueryResult(
+            targets: [target.label: target, otherTarget.label: otherTarget],
+            actions: [1: [action, action, wrongConfig], 2: [wrongTarget]],
+            configurations: [10: config, 11: otherConfig],
+            topLevelConfigMnemonicToInfoMap: [:]
+        )
+        let platformConfig = BazelTargetConfigurationInfo(
+            configurationName: config.mnemonic,
+            minimumOsVersion: "16.0",
+            platform: "ios",
+            cpuArch: "arm64",
+            sdkName: "iphonesimulator"
+        )
+        let requested = BazelTargetPlatformInfo(
+            label: "@@//Sample:Sample.library",
+            topLevelParentLabel: "@@//Sample:Sample",
+            topLevelParentConfig: platformConfig
+        )
+        let flags = try PrepareHandler.pluginDownloadFlags(for: [requested], from: aquery)
+        #expect(flags == ["--remote_download_regex='^\(NSRegularExpression.escapedPattern(for: executable))$'"])
+    }
+
+    @Test
+    func pluginDownloadAddsNothingWithoutPluginArguments() throws {
+        var target = Analysis_Target()
+        target.id = 1
+        target.label = "//Sample:Sample.library"
+        var config = Analysis_Configuration()
+        config.id = 10
+        config.mnemonic = "ios_sim_arm64-dbg"
+        var action = Analysis_Action()
+        action.targetID = 1
+        action.configurationID = 10
+        action.mnemonic = "SwiftCompile"
+        action.arguments = ["swiftc", "-c", "Sample.swift"]
+        let aquery = ProcessedAqueryResult(
+            targets: [target.label: target],
+            actions: [1: [action]],
+            configurations: [10: config],
+            topLevelConfigMnemonicToInfoMap: [:]
+        )
+        let platformConfig = BazelTargetConfigurationInfo(
+            configurationName: config.mnemonic,
+            minimumOsVersion: "16.0",
+            platform: "ios",
+            cpuArch: "arm64",
+            sdkName: "iphonesimulator"
+        )
+        let requested = BazelTargetPlatformInfo(
+            label: "@@//Sample:Sample.library",
+            topLevelParentLabel: "@@//Sample:Sample",
+            topLevelParentConfig: platformConfig
+        )
+        #expect(try PrepareHandler.pluginDownloadFlags(for: [requested], from: aquery).isEmpty)
     }
 }

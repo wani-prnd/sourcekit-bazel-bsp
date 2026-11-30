@@ -75,11 +75,13 @@ final class PrepareHandler {
         let taskId = TaskId(id: "buildPrepare-\(id.description)")
         var didStartTask = false
         do {
-            let platformInfo = try targetStore.stateLock.withLockUnchecked {
-                return try targetsToBuild.map {
+            let (platformInfo, aquery) = try targetStore.stateLock.withLockUnchecked {
+                let platformInfo = try targetsToBuild.map {
                     try targetStore.platformBuildLabelInfo(forBSPURI: $0.uri)
                 }
+                return (platformInfo, try targetStore.targetsAqueryForArgsExtraction())
             }
+            let pluginDownloadFlags = try Self.pluginDownloadFlags(for: platformInfo, from: aquery)
             let taskTitle: String = makeTaskTitle(
                 for: platformInfo,
                 compileTopLevel: initializedConfig.baseConfig.compileTopLevel
@@ -118,6 +120,7 @@ final class PrepareHandler {
             try build(
                 bazelLabels: labelsToBuild,
                 extraArgs: extraArgs,
+                pluginDownloadFlags: pluginDownloadFlags,
                 id: id
             ) { [connection] error in
                 if let error = error {
@@ -138,6 +141,7 @@ final class PrepareHandler {
     func build(
         bazelLabels labelsToBuild: [[String]],
         extraArgs: [[String]],
+        pluginDownloadFlags: [String] = [],
         id: RequestID,
         completion: @escaping ((ResponseError?) -> Void)
     ) throws {
@@ -169,7 +173,7 @@ final class PrepareHandler {
                 outputBase: initializedConfig.outputBase,
                 cmds: cmds,
                 rootUri: initializedConfig.rootUri,
-                additionalFlags: Self.additionalBuildFlags,
+                additionalFlags: Self.additionalBuildFlags + pluginDownloadFlags,
                 additionalStartupFlags: Self.additionalStartupFlags
             )
             process.setTerminationHandler { code, stderr in
@@ -191,6 +195,61 @@ final class PrepareHandler {
                 }
             }
             currentTask = (process, id)
+        }
+    }
+
+    private enum PluginDownloadError: Error {
+        case invalidExecutablePath
+    }
+
+    static func pluginDownloadFlags(
+        for platformInfo: [BazelTargetPlatformInfo],
+        from aquery: ProcessedAqueryResult
+    ) throws -> [String] {
+        var paths = Set<String>()
+        for info in platformInfo {
+            // aquery drops @@ for main-repository labels, unlike cquery.
+            let label: String
+            if info.label.hasPrefix("@@//") {
+                label = String(info.label.dropFirst(2))
+            } else if info.label.hasPrefix("@//") {
+                label = String(info.label.dropFirst())
+            } else if info.label.hasPrefix("@") && !info.label.hasPrefix("@@") {
+                label = "@" + info.label
+            } else {
+                label = info.label
+            }
+            guard let target = aquery.targets[label] ?? aquery.targets[info.label],
+                let actions = aquery.actions[target.id]
+            else {
+                continue
+            }
+            for action in actions where action.mnemonic == "SwiftCompile" {
+                guard
+                    aquery.configurations[action.configurationID]?.mnemonic
+                        == info.topLevelParentConfig.configurationName
+                else {
+                    continue
+                }
+                let args = action.arguments
+                for index in args.indices where args[index] == "-load-plugin-executable" {
+                    let pathIndex = index + 2
+                    guard args.indices.contains(pathIndex), args[index + 1] == "-Xfrontend" else {
+                        throw PluginDownloadError.invalidExecutablePath
+                    }
+                    let path = String(args[pathIndex].prefix { $0 != "#" })
+                    let components = path.split(separator: "/")
+                    guard path.hasPrefix("bazel-out/"), !components.contains(".."),
+                        path.range(of: "[^A-Za-z0-9_./+~-]", options: .regularExpression) == nil
+                    else {
+                        throw PluginDownloadError.invalidExecutablePath
+                    }
+                    paths.insert(path)
+                }
+            }
+        }
+        return paths.sorted().map {
+            "--remote_download_regex='^\(NSRegularExpression.escapedPattern(for: $0))$'"
         }
     }
 
