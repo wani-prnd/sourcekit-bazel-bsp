@@ -90,6 +90,7 @@ let package = Package(
             dependencies: ["BazelProtobufBindings"],
             resources: [
                 .copy("Resources/actions.pb"),
+                .copy("Resources/actions_non_ascii.pb"),
             ],
         ),
     ]

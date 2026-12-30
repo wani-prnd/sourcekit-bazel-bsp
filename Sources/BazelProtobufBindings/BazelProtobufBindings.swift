@@ -21,10 +21,31 @@ import Foundation
 
 package enum BazelProtobufBindings {
     package static func parseActionGraph(data: Data) throws -> Analysis_ActionGraphContainer {
-        try Analysis_ActionGraphContainer(serializedBytes: data)
+        var graph = try Analysis_ActionGraphContainer(serializedBytes: data)
+        for index in graph.targets.indices {
+            graph.targets[index].label = decodingDoubleEncodedUTF8(graph.targets[index].label)
+        }
+        for index in graph.actions.indices {
+            graph.actions[index].arguments = graph.actions[index].arguments.map(decodingDoubleEncodedUTF8)
+        }
+        return graph
     }
 
     package static func parseCqueryResult(data: Data) throws -> Analysis_CqueryResult {
         try Analysis_CqueryResult(serializedBytes: data)
+    }
+
+    /// `aquery --output=proto` encodes non-ASCII strings twice: Bazel holds UTF-8 bytes as Latin-1 characters
+    /// and writes those characters as UTF-8. The compiler then can't find the file and indexing fails for the whole module.
+    /// Strings that aren't double encoded are returned as they are, so this is safe with a Bazel that has the fix
+    /// (https://github.com/bazelbuild/bazel/pull/32115). Remove it once every supported Bazel does.
+    static func decodingDoubleEncodedUTF8(_ string: String) -> String {
+        guard string.utf8.contains(where: { $0 >= 0x80 }) else { return string }
+        var bytes: [UInt8] = []
+        for scalar in string.unicodeScalars {
+            guard let byte = UInt8(exactly: scalar.value) else { return string }
+            bytes.append(byte)
+        }
+        return String(bytes: bytes, encoding: .utf8) ?? string
     }
 }

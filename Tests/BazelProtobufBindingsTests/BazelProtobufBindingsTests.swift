@@ -100,4 +100,49 @@ struct BazelProtobufBindingsTests {
 
         #expect(actual == expected)
     }
+
+    /// Real output of Bazel 8.8.1 for a target with Cyrillic, precomposed Hangul and decomposed Hangul file names.
+    @Test("restores non-ASCII file names that Bazel encoded twice")
+    func testBazelProtobuf_nonASCIIArguments() throws {
+        let url = try #require(
+            Bundle.module.url(forResource: "actions_non_ascii", withExtension: "pb"),
+            "actions_non_ascii.pb is not found in Resources."
+        )
+        let actionGraph = try BazelProtobufBindings.parseActionGraph(data: Data(contentsOf: url))
+        let sources = actionGraph.actions.flatMap(\.arguments).filter { $0.hasSuffix(".swift") }
+
+        let expected = [
+            "\u{0421}ample.swift",
+            "\u{D55C}\u{AE00}.\u{C608}\u{C2DC}.swift",
+            "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.swift",
+        ]
+        // Compare bytes: String equality treats precomposed and decomposed Hangul as the same.
+        #expect(Set(sources.map { Array($0.utf8) }) == Set(expected.map { Array($0.utf8) }))
+    }
+
+    @Test(
+        "decodes only double encoded strings",
+        arguments: [
+            "-emit-object", "Sources/App.swift", "\u{0421}ample.swift", "\u{D55C}\u{AE00}.swift",
+            "\u{1112}\u{1161}.swift", "caf\u{E9}.swift", "cafe\u{301}.swift", "\u{FC}ber/\u{D55C}\u{AE00}.swift",
+            "\u{1F600}.swift", "\u{C3}.swift", "\u{A9} 2025.swift", "\u{C3}\u{A9}\u{D55C}.swift",
+        ]
+    )
+    func testDecodingDoubleEncodedUTF8(name: String) {
+        let doubleEncoded = String(String.UnicodeScalarView(name.utf8.map { Unicode.Scalar($0) }))
+
+        #expect(Array(BazelProtobufBindings.decodingDoubleEncodedUTF8(doubleEncoded).utf8) == Array(name.utf8))
+        #expect(Array(BazelProtobufBindings.decodingDoubleEncodedUTF8(name).utf8) == Array(name.utf8))
+    }
+
+    /// The one ambiguous case: a name whose characters all fit in Latin-1 and also form valid UTF-8 bytes.
+    /// It is right with the Bazel versions that encode twice, and wrong only with a Bazel that has the fix.
+    @Test("a name that looks double encoded is changed when Bazel already wrote it correctly")
+    func testDecodingDoubleEncodedUTF8_ambiguousName() {
+        let name = "\u{C3}\u{A9}.swift"
+        let doubleEncoded = "\u{C3}\u{83}\u{C2}\u{A9}.swift"
+
+        #expect(BazelProtobufBindings.decodingDoubleEncodedUTF8(doubleEncoded) == name)
+        #expect(BazelProtobufBindings.decodingDoubleEncodedUTF8(name) == "\u{E9}.swift")
+    }
 }
