@@ -442,6 +442,7 @@ extension BazelTargetCompilerArgsExtractor {
             // Bazel handles this a bit differently internally, which is why
             // we need to do this.
             _editArg("-index-store-path", config.indexStorePath, &compilerArguments)
+            _disableBridgingPCHIfNeeded(&compilerArguments)
             compilerArguments.append("-working-directory")
             compilerArguments.append(config.executionRoot)
             if let indexOutputPath {
@@ -453,6 +454,18 @@ extension BazelTargetCompilerArgsExtractor {
         }
 
         return compilerArguments
+    }
+
+    /// Works around a swift-driver crash (SIGTRAP) that leaves modules with a bridging header without any index data.
+    /// sourcekit-lsp indexes several files per `-index-file` invocation; when the driver also has to precompile
+    /// the bridging header, it finds duplicate outputs and aborts: https://github.com/swiftlang/swift-driver/issues/2194
+    /// This only changes what we hand to sourcekit-lsp, not how Bazel builds the module.
+    /// Remove this once the oldest Xcode we support ships a swift-driver with that issue fixed (Xcode 26.6 doesn't).
+    private func _disableBridgingPCHIfNeeded(_ lines: inout [String]) {
+        guard lines.contains("-import-objc-header"), !lines.contains("-disable-bridging-pch") else {
+            return
+        }
+        lines.append("-disable-bridging-pch")
     }
 
     private func _editArg(_ arg: String, _ new: String, _ lines: inout [String]) {

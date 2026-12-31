@@ -116,6 +116,48 @@ struct BazelTargetCompilerArgsExtractorTests {
         #expect(result == expectedObjCResult)
     }
 
+    @Test(arguments: [
+        ([], 0),
+        (["-import-objc-header", "HelloWorld/Bridging-Header.h"], 1),
+        (["-import-objc-header", "HelloWorld/Bridging-Header.h", "-disable-bridging-pch"], 1),
+        (["-disable-bridging-pch"], 1),
+    ])
+    func disablesBridgingPCHOnlyForModulesWithABridgingHeader(extraArgs: [String], expectedCount: Int) throws {
+        let label = "//HelloWorld:HelloWorldLib"
+        let targetId = try #require(aqueryResult.targets[label]?.id)
+        var actions = aqueryResult.actions
+        actions[targetId] = actions[targetId]?.map { action in
+            var action = action
+            action.arguments += extraArgs
+            return action
+        }
+        let aquery = ProcessedAqueryResult(
+            targets: aqueryResult.targets,
+            actions: actions,
+            configurations: aqueryResult.configurations,
+            topLevelConfigMnemonicToInfoMap: aqueryResult.topLevelConfigMnemonicToInfoMap
+        )
+        let result = try Self.makeMockExtractor().extractCompilerArgs(
+            fromAquery: aquery,
+            forTarget: BazelTargetPlatformInfo(
+                label: label,
+                topLevelParentLabel: "//HelloWorld:HelloWorld",
+                topLevelParentConfig: helloWorldConfig
+            ),
+            withStrategy: .swiftModule(
+                URI(
+                    filePath:
+                        "/Users/user/Documents/demo-ios-project/HelloWorld/HelloWorldLib/Sources/AddTodoView.swift",
+                    isDirectory: false
+                )
+            ),
+            indexOutputPath: nil
+        )
+        #expect(result.filter { $0 == "-disable-bridging-pch" }.count == expectedCount)
+        // The action Bazel runs must stay as it was.
+        #expect(aquery.actions[targetId]?.first?.arguments.suffix(extraArgs.count) == extraArgs[...])
+    }
+
     @Test
     func missingObjCFile() throws {
         let extractor = Self.makeMockExtractor()
